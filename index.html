@@ -102,6 +102,7 @@ table.t{border-collapse:separate;border-spacing:0;width:100%;font-size:13px}
 .t td{padding:4px 6px;border-bottom:1px solid var(--line);vertical-align:middle;background:var(--surface)}
 .t tr.grp td{background:var(--gold-soft);font-weight:700;padding:7px 10px}
 .t tr.mine td.rh{box-shadow:inset 3px 0 0 var(--gold)}
+.t tr.near td{background:#FFF6DD}.t tr.late td{background:#FDECE8}.card.cmp.near{border-left:4px solid #E0A526}.card.cmp.late{border-left:4px solid #C8503E}
 .t tr.done td{color:var(--muted)}
 .t tr.now td{background:var(--gold-soft)}
 .t th[data-colh]{cursor:pointer;user-select:none}
@@ -438,6 +439,8 @@ body.ldrag,body.ldrag *{cursor:grabbing!important;user-select:none!important}
 .tabbar .tbtn:hover{color:var(--fg)}
 .tabbar .tbtn.on{color:var(--fg);font-weight:700;border-bottom-color:var(--gold)}
 .tabbar .tbtn.add{color:var(--gold-ink);font-weight:700}
+.tabbar .tbtn{touch-action:pan-x;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.tabbar.tabdrag{cursor:grabbing}.tabbar .tbtn.dragging{background:var(--gold-bg,#FFF3D6);color:var(--fg);box-shadow:0 2px 8px rgba(0,0,0,.18);border-radius:6px 6px 0 0;cursor:grabbing}
 .tile.add{border-style:dashed;color:var(--gold-ink)}
 .tabrow .mv{display:inline-flex;gap:2px}
 .iconbtn.sm{width:28px;height:28px;font-size:11px;border-radius:6px}
@@ -537,7 +540,7 @@ details.panel summary{cursor:pointer}
 /* ほかのサーバー（GitHub Pagesなど）にこのファイルを置くときだけ、下の '' の中に
    ウェブアプリのURL（https://script.google.com/macros/s/…/exec）を貼ってください */
 var API_URL_HOSTED = window.YPU_API || '';
-var APP_VERSION = '2026.12.14.2';   // サーバー（コード.gs）の APP_VERSION と同じにする
+var APP_VERSION = '2026.12.15.2';   // サーバー（コード.gs）の APP_VERSION と同じにする
 
 var PAGES = ['ホーム','ToDo','MTアジェンダ','集客アタック','メンバー表','アンケート分析','備品表','制作物・図面','資料','タイムテーブル','権限・連携'];
 var PAGE_VIEW = {'ToDo':'todo','MTアジェンダ':'mt','集客アタック':'attack','メンバー表':'members','アンケート分析':'analysis','備品表':'equip','制作物・図面':'works','資料':'docs','タイムテーブル':'timetable','権限・連携':'settings'};
@@ -585,7 +588,10 @@ function myTags(){
 }
 function whoList(){
   var l = ['学生代表', '学生実行委員会', 'Y-PU', 'ALL'];
-  P('todo').forEach(function(t){ String(t.who || '').split(/[,、\s]+/).forEach(function(x){ if(x && l.indexOf(x) < 0 && l.length < 80) l.push(x); }); });
+  var add = function(x){ x = String(x || '').trim(); if(x && l.indexOf(x) < 0 && l.length < 120) l.push(x); };
+  ((S.data && S.data.parts && S.data.parts.mem) || []).forEach(function(m){ add(String(m.name || '').split(/\s+/)[0]); });
+  P('staff').forEach(function(m){ add(String(m.name || '').split(/\s+/)[0]); add(m.name); });
+  P('todo').forEach(function(t){ String(t.who || '').split(/[,、\s]+/).forEach(add); });
   return '<datalist id="whoList">' + l.map(function(x){ return '<option value="' + esc(x) + '">'; }).join('') + '</datalist>';
 }
 function names(who){ return String(who||'').split(/[,、]+/).map(function(x){ return x.trim(); }).filter(Boolean).map(function(n){ return '<span class="name">' + esc(n) + '</span>'; }).join(' '); }
@@ -1414,6 +1420,8 @@ function saveMemo(k, v){
   S.data.parts.mymemo = Object.assign({}, S.data.parts.mymemo || {}); S.data.parts.mymemo[k] = v; savePjCache();
   call('saveMyMemo', S.token, S.pjId, k, v).then(function(){ S.savedAt = Date.now(); updateStatus(); }).catch(function(e){ toast('メモを保存できませんでした：' + errMsg(e)); });
 }
+/* ToDo：締切が近い行に色を付ける（期限切れ＝赤、7日以内＝黄） */
+function nearCls(t){ var n = daysLeft(t.end); return n === null ? '' : n < 0 ? 'late' : n <= 7 ? 'near' : ''; }
 /* ToDo：締切が近いもの（期限切れ・7日以内）を上にまとめる */
 function nearBox(scope){
   var near = scope.filter(function(t){ var n = daysLeft(t.end); return t.status !== '完了' && n !== null && n <= 7; }).sort(function(a, b){ return daysLeft(a.end) - daysLeft(b.end); });
@@ -1494,8 +1502,9 @@ function myHomework(){
   if(!prev) return [];
   var next = list.filter(function(m){ return m.date && m.date > prev.date; })[0];
   var role = (S.data.project || {}).role, dept = myDept();
-  if(role !== '学生代表' && !dept) return [];
-  return mtItems(prev.id).filter(function(i){ return plain(i.hw) && (role === '学生代表' || i.dept === dept || i.dept === '全体'); })
+  /* 部署が決まっていない人（社員・インターン・部署未設定の学生）は、全部署の宿題を出す */
+  var all = role === '学生代表' || !dept;
+  return mtItems(prev.id).filter(function(i){ return plain(i.hw) && (all || i.dept === dept || i.dept === '全体'); })
     .map(function(i){ return { i:i, mt:prev, due: next ? next.date : '' }; });
 }
 function chips(kind, list, cur, extra){
@@ -2235,7 +2244,7 @@ function viewTodo(){
     body = colBtn('todo') + gs.map(function(g){
       return '<div class="grphead"' + grpStyle(g.name) + '><span class="gname">' + gdot(g.name) + esc(g.name) + '</span><button class="btn sm" data-act="addRow" data-v="' + esc(g.name) + '">＋ 行</button></div>' + g.rows.filter(function(t){ return n++ < LIMIT || isFresh(t.id); }).map(function(t){
         var op = !!S.cardOpen[t.id];
-        return swipe('todo', t, '<div class="card cmp' + (op ? ' open' : '') + (whoIncludes(t.who, nm) ? ' mine' : '') + '">' +
+        return swipe('todo', t, '<div class="card cmp' + (op ? ' open' : '') + (whoIncludes(t.who, nm) ? ' mine' : '') + (t.status === '完了' ? '' : ' ' + nearCls(t)) + '">' +
           '<div class="cmpline" data-act="cardOpen" data-v="' + esc(t.id) + '"><button class="pill ' + pill('todo', t.status) + '" data-act="cycle" data-v="' + esc(t.id) + '">' + esc(t.status) + '</button>' +
           '<span class="cmpt"><b>' + esc(t.sub || '（小見出しなし）') + '</b><small>' + esc([t.who, t.end ? '〆' + md(t.end) : ''].filter(Boolean).join(' ・ ')) + '</small></span>' + leftPill(t.status, t.end) + '</div>' +
           (op ? '<div class="cmpbody">' + inp('todo', t.id, 'sub', t.sub, { cls:' box', extra: ' style="font-weight:700" placeholder="小見出し" aria-label="小見出し"' }) +
@@ -2250,7 +2259,7 @@ function viewTodo(){
         var dn = g.all.filter(function(t){ return t.status === '完了'; }).length;
         return '<tr class="grp"' + grpStyle(g.name) + '><td colspan="' + span + '"><div class="row spread"><span class="gname">' + gdot(g.name) + esc(g.name) + '</span><span class="row"><span class="sub tab">' + dn + '/' + g.all.length + ' 完了</span><button class="btn sm" data-act="addRow" data-v="' + esc(g.name) + '">＋ 行を追加</button></span></div></td></tr>' +
           g.rows.filter(function(t){ return shown++ < LIMIT || isFresh(t.id); }).map(function(t){
-            return gridRow('todo', t, ++n, (whoIncludes(t.who, nm) ? 'mine ' : '') + (t.status === '完了' ? 'done' : ''));
+            return gridRow('todo', t, ++n, (whoIncludes(t.who, nm) ? 'mine ' : '') + (t.status === '完了' ? 'done' : nearCls(t)));
           }).join('');
       }).join('') + moreRow(S.vis.todo.length, span) + '</tbody></table></div>';
   }
@@ -2842,7 +2851,7 @@ function tabBar(){
   var list = tabVisible();
   return '<nav class="tabbar" aria-label="ページ">' + list.map(function(t){
     var cur = tabIsCur(t);
-    return '<button class="tbtn' + (cur ? ' on' : '') + '"' + (cur ? ' aria-current="page"' : '') + ' data-act="' + (t.cp ? 'cpOpen' : 'page') + '" data-v="' + esc(t.cp ? t.id : t.std) + '">' + esc(t.name) + '</button>';
+    return '<button class="tbtn' + (cur ? ' on' : '') + '"' + (cur ? ' aria-current="page"' : '') + ' data-tabkey="' + esc(t.key) + '" data-act="' + (t.cp ? 'cpOpen' : 'page') + '" data-v="' + esc(t.cp ? t.id : t.std) + '">' + esc(t.name) + '</button>';
   }).join('') + '<button class="tbtn add" data-act="tabMgr" title="ページの追加・並べ替え・名前の変更">＋ ページ</button></nav>';
 }
 /* 標準ページの行が無ければ作る（並び・名前・表示を変えたとき） */
@@ -2854,6 +2863,17 @@ function tabMove(key, dir){
   var list = tabList(), i = list.map(function(t){ return t.key; }).indexOf(key), j = i + dir;
   if(i < 0 || j < 0 || j >= list.length) return;
   var t = list[i]; list[i] = list[j]; list[j] = t;
+  tabSaveOrder(list);
+}
+/* タブを別の位置へ（長押しで動かしたとき）。before が空なら最後へ */
+function tabMoveTo(key, before){
+  var list = tabList(), t = list.filter(function(x){ return x.key === key; })[0]; if(!t || key === before) return;
+  list = list.filter(function(x){ return x.key !== key; });
+  var j = before ? list.map(function(x){ return x.key; }).indexOf(before) : -1;
+  if(j < 0) list.push(t); else list.splice(j, 0, t);
+  tabSaveOrder(list);
+}
+function tabSaveOrder(list){
   var pats = [], adds = [];
   list.forEach(function(x, n){
     if(x.ord === n) return;
@@ -3359,6 +3379,57 @@ function pasteFromClipboard(target){
 }
 
 /* ========== 右クリック・長押しメニュー ========== */
+/* タブの右クリック：開く・名前の変更・タブから外す・削除 */
+function tabMenu(key, x, y){
+  var t = tabList().filter(function(z){ return z.key === key; })[0]; if(!t) return;
+  var items = [{ sep:true, label: t.name },
+    { label:'開く', fn: function(){ if(t.cp) ACT.cpOpen(t.id); else ACT.page(t.std); } },
+    { label:'名前の変更・並べ替え…', fn: function(){ ACT.tabMgr(); } }];
+  if(t.std !== 'ホーム') items.push({ label:'タブから外す（あとで戻せます）', fn: function(){ tabSet(t, { show:false }, 'ページの表示'); } });
+  if(t.cp) items.push({ sep:true }, { label:'このページを削除', danger:true, fn: function(){ tabDel(t); toast('「' + t.name + '」を削除しました（元に戻すで戻せます）'); } });
+  openCtx(x, y, items);
+}
+/* タブの長押し → 左右に動かして並べ替え */
+var TABDRAG = null;
+document.addEventListener('pointerdown', function(e){
+  var b = e.target.closest && e.target.closest('.tabbar [data-tabkey]'); if(!b || e.button > 0) return;
+  var st = { b:b, key:b.getAttribute('data-tabkey'), x:e.clientX, y:e.clientY, id:e.pointerId, on:false };
+  st.timer = setTimeout(function(){
+    if(TABDRAG !== st) return;
+    st.on = true; b.classList.add('dragging'); b.parentNode.classList.add('tabdrag');
+    try { b.setPointerCapture(st.id); } catch(err){}
+    if(navigator.vibrate) try { navigator.vibrate(15); } catch(err){}
+  }, 380);
+  TABDRAG = st;
+});
+document.addEventListener('pointermove', function(e){
+  var st = TABDRAG; if(!st || e.pointerId !== st.id) return;
+  if(!st.on){ if(Math.abs(e.clientX - st.x) > 8 || Math.abs(e.clientY - st.y) > 8){ clearTimeout(st.timer); TABDRAG = null; } return; }
+  e.preventDefault();
+  var bar = st.b.parentNode, btns = Array.prototype.slice.call(bar.querySelectorAll('[data-tabkey]')), target = null;
+  for(var i = 0; i < btns.length; i++){ var r = btns[i].getBoundingClientRect(); if(btns[i] !== st.b && e.clientX < r.left + r.width / 2){ target = btns[i]; break; } }
+  var addBtn = bar.querySelector('.tbtn.add');
+  if(target){ if(st.b.nextSibling !== target) bar.insertBefore(st.b, target); }
+  else if(addBtn && st.b.nextSibling !== addBtn) bar.insertBefore(st.b, addBtn);
+  var br = bar.getBoundingClientRect();
+  if(e.clientX < br.left + 30) bar.scrollLeft -= 12; else if(e.clientX > br.right - 30) bar.scrollLeft += 12;
+}, { passive:false });
+function tabDragEnd(e){
+  var st = TABDRAG; if(!st || (e && e.pointerId !== st.id)) return;
+  clearTimeout(st.timer); TABDRAG = null;
+  if(!st.on) return;
+  st.b.classList.remove('dragging'); st.b.parentNode.classList.remove('tabdrag');
+  var nx = st.b.nextSibling, before = nx && nx.getAttribute ? nx.getAttribute('data-tabkey') || '' : '';
+  /* 外したタブ（非表示）は並びの最後のほうにあるので、見えているタブの並びで決める */
+  TAB_NOCLICK = Date.now();
+  var vis = tabVisible().map(function(t){ return t.key; }), cur = vis.indexOf(st.key), want = before ? vis.indexOf(before) : vis.length;
+  if(cur < 0 || want === cur || want === cur + 1) return;
+  tabMoveTo(st.key, before || (function(){ var all = tabList(), last = vis[vis.length - 1], k = all.map(function(t){ return t.key; }).indexOf(last); return all[k + 1] ? all[k + 1].key : ''; })());
+}
+var TAB_NOCLICK = 0;
+document.addEventListener('pointerup', tabDragEnd);
+document.addEventListener('pointercancel', tabDragEnd);
+document.addEventListener('click', function(e){ if(Date.now() - TAB_NOCLICK < 400 && e.target.closest && e.target.closest('.tabbar')){ e.stopPropagation(); e.preventDefault(); } }, true);
 function closeCtx(){ if(!S.ctx) return; S.ctx = null; document.getElementById('ctxwrap').innerHTML = ''; }
 function openCtx(x, y, items){
   S.ctx = { items: items, at: Date.now() };
@@ -3742,6 +3813,8 @@ document.addEventListener('contextmenu', function(e){
     }
     return;
   }
+  var tb = e.target.closest('[data-tabkey]');
+  if(tb){ e.preventDefault(); tabMenu(tb.getAttribute('data-tabkey'), e.clientX, e.clientY); return; }
   if(e.target.closest('[data-k="mtitem"],[data-k="mt"]')) return;
   if(e.target.closest('input,textarea') && !e.target.closest('tr[data-row]')) return;
   var th = e.target.closest('[data-colh]');
