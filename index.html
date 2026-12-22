@@ -2,7 +2,14 @@
 <html lang="ja">
 <head>
 <base target="_top">
-<title>Y-PU プロジェクト</title>
+<title>Y-PUプロジェクト</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="icon" href="icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Y-PUプロジェクト">
+<meta name="theme-color" content="#FAF8F3">
 <script src="config.js"></script>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -526,6 +533,7 @@ details.panel summary{cursor:pointer}
 .cmpt small{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .cmpbody{display:flex;flex-direction:column;gap:6px;padding:4px 0 2px;border-top:1px dashed var(--line);margin-top:2px}
 .card.cmp.open{box-shadow:inset 3px 0 0 var(--info)}
+.pushcard{border-left:4px solid #E9C04A;border-radius:0 14px 14px 0;gap:6px}
 </style>
 </head>
 <body>
@@ -540,7 +548,7 @@ details.panel summary{cursor:pointer}
 /* ほかのサーバー（GitHub Pagesなど）にこのファイルを置くときだけ、下の '' の中に
    ウェブアプリのURL（https://script.google.com/macros/s/…/exec）を貼ってください */
 var API_URL_HOSTED = window.YPU_API || '';
-var APP_VERSION = '2026.12.15.2';   // サーバー（コード.gs）の APP_VERSION と同じにする
+var APP_VERSION = '2026.12.22';   // サーバー（コード.gs）の APP_VERSION と同じにする
 
 var PAGES = ['ホーム','ToDo','MTアジェンダ','集客アタック','メンバー表','アンケート分析','備品表','制作物・図面','資料','タイムテーブル','権限・連携'];
 var PAGE_VIEW = {'ToDo':'todo','MTアジェンダ':'mt','集客アタック':'attack','メンバー表':'members','アンケート分析':'analysis','備品表':'equip','制作物・図面':'works','資料':'docs','タイムテーブル':'timetable','権限・連携':'settings'};
@@ -939,6 +947,103 @@ function call(fn){
       return checkSv(j.result);
     }, function(e){ if(e instanceof TypeError) throw new Error('インターネットにつながっていないか、サーバーに届きませんでした。'); throw e; })
     .then(function(r){ done(); return r; }, function(e){ done(); throw e; });
+}
+/* ========== 通知（ホーム画面に置いたアプリ：アイコンの数字・通知バナー） ========== */
+var PUSH = { state: '', busy: false };
+function pushHosted(){ return location.protocol === 'https:' && !/script\.google|googleusercontent/.test(location.hostname) && 'serviceWorker' in navigator; }
+function pushCan(){ return pushHosted() && 'PushManager' in window && 'Notification' in window; }
+function isIOS(){ return /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1); }
+function isStandalone(){ return (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true; }
+function idbPut(k, v){
+  return new Promise(function(res){
+    try {
+      var r = indexedDB.open('ypu-push', 1);
+      r.onupgradeneeded = function(){ r.result.createObjectStore('kv'); };
+      r.onsuccess = function(){ var tx = r.result.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = function(){ res(true); }; tx.onerror = function(){ res(false); }; };
+      r.onerror = function(){ res(false); };
+    } catch(e){ res(false); }
+  });
+}
+function pushDevice(){
+  var d = load('ypu_device');
+  if(!/^[0-9a-zA-Z]{24,}$/.test(d)){ var a = new Uint8Array(24); crypto.getRandomValues(a); d = Array.prototype.map.call(a, function(x){ return ('0' + x.toString(16)).slice(-2); }).join(''); store('ypu_device', d); }
+  return d;
+}
+function urlB64(s){ s = String(s).replace(/-/g, '+').replace(/_/g, '/'); while(s.length % 4) s += '='; var b = atob(s), a = new Uint8Array(b.length); for(var i = 0; i < b.length; i++) a[i] = b.charCodeAt(i); return a; }
+function clearBadge(){
+  try { if(navigator.clearAppBadge) navigator.clearAppBadge(); } catch(e){}
+  try { if(pushHosted()) navigator.serviceWorker.ready.then(function(r){ if(r.getNotifications) r.getNotifications().then(function(ns){ ns.forEach(function(n){ n.close(); }); }); }); } catch(e){}
+}
+/* 起動時：sw.js を登録して、通知がオンかどうか調べる。送り主の鍵は先に取っておく（iPhoneは押した瞬間に登録しないといけないため） */
+function pushInit(){
+  if(!pushHosted()) return;
+  clearBadge();
+  navigator.serviceWorker.register('sw.js').then(function(){ return navigator.serviceWorker.ready; }).then(function(reg){
+    if(!pushCan()){ PUSH.state = 'none'; return; }
+    return reg.pushManager.getSubscription().then(function(sub){
+      PUSH.state = sub ? 'on' : (Notification.permission === 'denied' ? 'denied' : 'off');
+      if(sub && S.token) idbPut('api', API).then(function(){ return idbPut('device', pushDevice()); });
+      scheduleRender();
+    });
+  }).catch(function(){ PUSH.state = 'none'; });
+  if(S.token && pushCan() && !load('ypu_vapid')) call('pushKey', S.token).then(function(k){ store('ypu_vapid', k.pub); }).catch(function(){});
+  navigator.serviceWorker.addEventListener('message', function(e){ if(e.data && e.data.go) goUrl(e.data.go); });
+}
+function pushOn(){
+  if(PUSH.busy) return;
+  if(isIOS() && !isStandalone()){ toast('iPhoneは、ホーム画面に追加したアイコンから開いたときだけ通知を受け取れます'); return; }
+  var key = load('ypu_vapid');
+  if(!key){ call('pushKey', S.token).then(function(k){ store('ypu_vapid', k.pub); toast('準備ができました。もう一度「通知をオンにする」を押してください'); }).catch(function(e){ toast(errMsg(e)); }); return; }
+  PUSH.busy = true; render();
+  navigator.serviceWorker.ready.then(function(reg){
+    return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64(key) });
+  }).then(function(sub){
+    var ua = (isIOS() ? 'iPhone' : /Android/.test(navigator.userAgent) ? 'Android' : 'パソコン') + (isStandalone() ? '（アプリ）' : '');
+    return Promise.all([idbPut('api', API), idbPut('device', pushDevice())]).then(function(){ return call('pushSubscribe', S.token, sub.toJSON(), pushDevice(), ua); });
+  }).then(function(){
+    PUSH.busy = false; PUSH.state = 'on'; render(); toast('通知をオンにしました。毎朝8:00に締切のお知らせが届きます');
+  }).catch(function(e){
+    PUSH.busy = false;
+    PUSH.state = (window.Notification && Notification.permission === 'denied') ? 'denied' : 'off';
+    render();
+    toast(PUSH.state === 'denied' ? '通知が許可されていません。スマホの設定でこのアプリの通知を許可してください' : '通知をオンにできませんでした：' + (errMsg(e) || e));
+  });
+}
+function pushOff(){
+  if(PUSH.busy) return;
+  PUSH.busy = true; render();
+  navigator.serviceWorker.ready.then(function(reg){ return reg.pushManager.getSubscription(); }).then(function(sub){
+    var ep = sub ? sub.endpoint : '';
+    return (sub ? sub.unsubscribe() : Promise.resolve()).then(function(){ return call('pushUnsubscribe', S.token, ep, pushDevice()); });
+  }).then(function(){ PUSH.busy = false; PUSH.state = 'off'; render(); toast('この端末の通知をオフにしました'); })
+    .catch(function(e){ PUSH.busy = false; render(); toast(errMsg(e)); });
+}
+/* 通知を押して開いたとき（?pj=PJ001&todo=all）：そのプロジェクトの ToDo を開く */
+function goUrl(u){
+  var m = String(u || '').match(/[?&]pj=([0-9A-Za-z]+)/), t = (String(u || '').match(/[?&]todo=(all|mine)/) || [])[1];
+  if(!m || !S.token) { if(S.token && S.view !== 'top') ACT.go('top'); return; }
+  S.todoStatus = '未完了'; S.todoMine = t === 'mine'; openPj(m[1], 'todo');
+}
+/* プロジェクト一覧の上に出す案内 */
+function pushCard(){
+  if(!pushHosted() || PUSH.state === 'on' || !S.token) return '';
+  var hid = Number(load('ypu_push_hide') || 0); if(Date.now() - hid < 14 * 86400000) return '';
+  var close = '<button class="btn sm" data-act="pushHide">あとで</button>';
+  if(isIOS() && !isStandalone()) return '<div class="panel pushcard"><div class="row spread"><b>🔔 締切のお知らせをスマホに届けられます</b>' + close + '</div>' +
+    '<p class="sub" style="margin:0">Safari の下の <b>共有ボタン（□↑）</b> →「<b>ホーム画面に追加</b>」→ 追加された「Y-PUプロジェクト」のアイコンから開くと、通知をオンにできます。毎朝8:00に、アイコンの数字とお知らせが届きます。</p></div>';
+  if(!pushCan() || PUSH.state !== 'off') return '';
+  return '<div class="panel pushcard"><div class="row spread"><b>🔔 毎朝8:00に締切のお知らせを受け取る</b>' + close + '</div>' +
+    '<p class="sub" style="margin:0">期限切れ・7日以内のToDoなどを、通知とアイコンの数字でお知らせします。アプリを開くと数字は消えます。</p>' +
+    '<div class="row"><button class="btn pri" data-act="pushOn"' + (PUSH.busy ? ' disabled' : '') + '>' + (PUSH.busy ? '<i class="spin"></i>登録しています…' : '通知をオンにする') + '</button></div></div>';
+}
+/* メニューの一番下（通知のオン・オフ） */
+function pushNav(){
+  if(!pushHosted()) return '';
+  if(isIOS() && !isStandalone()) return '<button class="navsub" data-act="pushHow">🔔 通知を受け取るには</button>';
+  if(!pushCan()) return '';
+  if(PUSH.state === 'on') return '<button class="navsub" data-act="pushOff">🔔 通知：オン（押すとオフ）</button>';
+  if(PUSH.state === 'denied') return '<button class="navsub" data-act="pushHow">🔕 通知：許可されていません</button>';
+  return '<button class="navsub" data-act="pushOn">🔔 通知をオンにする</button>';
 }
 function setLoad(label){ S.load = label ? { label: label, t0: Date.now() } : null; updateStatus(); }
 function updateStatus(){
@@ -1816,7 +1921,7 @@ function drawer(){
   }).join('');
   return '<div class="ov" data-act="closeOv"></div><nav class="drawer" aria-label="メニュー"><div class="row spread" style="padding:4px 4px 10px"><div style="min-width:0"><small class="sub">' + esc(S.data.project.client || '') + '</small><div style="font-weight:700">' + esc(S.data.project.name) + '</div></div><button class="iconbtn" data-act="closeOv" aria-label="閉じる">✕</button></div>' + items +
     '<div class="acc"><div class="acch">' + go({ tabMgr:true }, '<span class="ic">＋</span><span class="grow">ページの管理（追加・並べ替え）</span>', 'navgo') + '</div></div>' +
-    '<div class="accfoot"><button class="navsub" data-act="go" data-v="top">← プロジェクト一覧へ</button><button class="navsub" data-act="logout">ログアウト</button></div></nav>';
+    '<div class="accfoot">' + pushNav() + '<button class="navsub" data-act="go" data-v="top">← プロジェクト一覧へ</button><button class="navsub" data-act="logout">ログアウト</button></div></nav>';
 }
 function applyNav(set){
   S.drawer = false; S.bell = false;
@@ -2133,7 +2238,7 @@ function viewTop(){
   var b = S.boot;
   if(!b) return header() + '<main class="content">' + skeleton('あなたのプロジェクトを読み込んでいます…', 4) + '</main>' + footer();
   return header() + '<main class="content">' + svBanner() +
-    '<div><h2 style="font-size:20px">' + esc(b.me.name) + 'さんのプロジェクト</h2><p class="sub">関わっているプロジェクトを本番が近い順に表示しています。押すとそのプロジェクトに入ります。</p></div>' +
+    pushCard() + '<div><h2 style="font-size:20px">' + esc(b.me.name) + 'さんのプロジェクト</h2><p class="sub">関わっているプロジェクトを本番が近い順に表示しています。押すとそのプロジェクトに入ります。</p></div>' +
     (b.mine.length ? '<div class="grid g2">' + b.mine.map(pjCard).join('') + '</div>' : '<div class="panel empty">参加中のプロジェクトはまだありません。管理者に「PJメンバー」シートへの登録を頼んでください。</div>') +
     (b.others.length ? '<h2 style="font-size:16px">そのほかのプロジェクト</h2><div class="grid g2">' + b.others.map(pjCard).join('') + '</div>' : '') +
     endedBlock(b) + '</main>' + footer();
@@ -2738,7 +2843,15 @@ function viewSettings(){
     '<label class="fld">本番日<input name="date" type="date"></label><label class="fld">集客目標（名）<input name="target" type="number" min="0"></label></div><p class="sub" style="margin:0">作った人が自動でメンバーに入ります。</p><button class="btn pri" type="submit" style="align-self:flex-start">作成する</button></form>';
   var pjimp = '<div class="panel"><h2>プロジェクトシートから取り込む</h2><p class="sub" style="margin:0">これまで使っていたプロジェクトシート（スプレッドシート）の ToDo・運営ミーティングアジェンダ・当日タイムテーブル・備品リスト・制作物一覧 を、このプロジェクトに入れます。同じ行がもうあれば飛ばすので、2回押しても増えません。</p>' +
     '<div class="row"><button class="btn" data-act="pjImpOpen">プロジェクトシートから取り込む…</button></div></div>';
-  return page(pj + pjimp + members + users + groups + tools + auto + create);
+  if(S.pushAdm === undefined){ S.pushAdm = null; call('pushStatus', S.token, S.pjId).then(function(r){ S.pushAdm = r; render(); }).catch(function(){ S.pushAdm = { err: true }; render(); }); }
+  var pa = S.pushAdm, pbusy = LOCK.push;
+  var push = '<div class="panel"><h2>スマホへの通知（毎朝8:00）</h2><p class="sub" style="margin:0">ホーム画面に置いたアプリで「通知をオンにする」を押した人に、毎朝8:00に締切のお知らせが届き、アイコンに件数の数字が付きます（全プロジェクト共通の設定です）。社員・インターン・学生代表には全員分の期限切れ・7日以内、学生実行委員会には自分の担当の分が届きます。お知らせが0件の人には送りません。</p>' +
+    (!pa ? '<p class="sub"><i class="spin"></i>確認しています…</p>' : pa.err ? '<p class="sub">状態を読めませんでした。サーバーが新しい版になっているか確認してください。</p>' :
+      '<div class="row"><span class="pill ' + (pa.on ? 'p-ok' : 'p-gray') + '">' + (pa.on ? '毎朝の通知：オン' : '毎朝の通知：オフ') + '</span><span class="sub">登録されている端末 ' + pa.devices + '台</span>' +
+      '<button class="btn' + (pa.on ? '' : ' pri') + '" data-act="pushMorning" data-v="' + (pa.on ? '0' : '1') + '"' + (pbusy ? ' disabled' : '') + '>' + (pa.on ? 'オフにする' : 'オンにする') + '</button>' +
+      '<button class="btn" data-act="pushTest"' + (pbusy ? ' disabled' : '') + '>自分にテスト通知を送る</button></div>' +
+      '<p class="sub" style="margin:0">オン・オフはこのプロジェクトだけでなく全体の設定です。テスト通知は、お知らせが0件でも自分の端末に届きます。</p>') + '</div>';
+  return page(pj + pjimp + push + members + users + groups + tools + auto + create);
 }
 
 /* ========== 受付リンク（ログインなし） ========== */
@@ -3706,6 +3819,12 @@ var ACT = {
       return { label:['青','オレンジ','むらさき','緑','青緑','赤','茶','グレー','ピンク','黄緑'][i], swatch:c, check: c === cur, fn: function(){ editCfg('todo', function(cf){ cf.colors = Object.assign({}, cf.colors || {}); cf.colors[v] = c; }); } };
     })));
   },
+  pushOn: function(){ pushOn(); },
+  pushOff: function(){ if(confirm('この端末の通知をオフにしますか？')) pushOff(); },
+  pushHide: function(){ store('ypu_push_hide', String(Date.now())); render(); },
+  pushHow: function(){ toast(isIOS() && !isStandalone() ? 'Safariの共有ボタン（□↑）→「ホーム画面に追加」→ そのアイコンから開くと、通知をオンにできます' : 'スマホの「設定」→ 通知 → Y-PUプロジェクト で通知を許可してから、もう一度オンにしてください', { }); },
+  pushTest: function(){ if(LOCK.push) return; LOCK.push = true; render(); call('pushTest', S.token).then(function(r){ LOCK.push = false; render(); toast(r.sent ? '自分の端末 ' + r.sent + '台に送りました。数秒で届きます' : '送れませんでした。端末の通知をもう一度オンにしてください'); }).catch(function(e){ LOCK.push = false; render(); toast(errMsg(e)); }); },
+  pushMorning: function(v){ if(LOCK.push) return; LOCK.push = true; render(); call('setPushMorning', S.token, S.pjId, v === '1').then(function(r){ LOCK.push = false; S.pushAdm = r; render(); toast(r.on ? '毎朝8:00の通知をオンにしました' : '毎朝の通知をオフにしました'); }).catch(function(e){ LOCK.push = false; render(); toast(errMsg(e)); }); },
   logout: function(){
     if(Q.length && !confirm('まだ保存中の変更があります。ログアウトすると失われます。ログアウトしますか？')) return;
     call('logout', S.token).catch(function(){}); logoutLocal('ログアウトしました。', true);
@@ -4070,8 +4189,14 @@ if(!API){
 if(GUEST){
   render();
   call('guestGet', GUEST).then(function(g){ S.guest = g; render(); }).catch(function(e){ S.guestErr = errMsg(e) || 'このリンクは使えません。'; render(); });
-} else if(S.token){ loadBoot(); }
+} else if(S.token){
+  var go0 = location.search;
+  loadBoot();
+  if(/[?&]pj=/.test(go0)) goUrl(go0);
+  if(/[?&](pj|todo)=/.test(go0)) try { history.replaceState(null, '', location.pathname); } catch(e){}
+}
 else render();
+if(!GUEST){ pushInit(); document.addEventListener('visibilitychange', function(){ if(document.visibilityState === 'visible') clearBadge(); }); }
 })();
 </script>
 </body>
